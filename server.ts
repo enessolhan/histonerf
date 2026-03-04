@@ -4,6 +4,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import 'dotenv/config';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -191,6 +192,90 @@ app.post('/api/job/:jobId/visualize', (req, res) => {
 app.use('/uploads', express.static(uploadsDir));
 // Serve output files
 app.use('/output', express.static(outputDir));
+
+// AI Explanation endpoint using Gemini
+app.post('/api/job/:jobId/ai-explain', async (req, res) => {
+    const jobId = req.params.jobId;
+    const job = jobs[jobId];
+
+    // Find OBJ file
+    let objPath = job?.outputFile;
+    if (!objPath || !fs.existsSync(objPath)) {
+        // Try fallback
+        const fallback = path.join(outputDir, `${jobId}_mesh.obj`);
+        if (fs.existsSync(fallback)) objPath = fallback;
+        else return res.status(404).json({ error: 'No mesh file found' });
+    }
+
+    // Read OBJ and extract stats
+    const objText = fs.readFileSync(objPath, 'utf-8');
+    const lines = objText.split('\n');
+    let vertexCount = 0, faceCount = 0;
+    let zMin = Infinity, zMax = -Infinity;
+    for (const line of lines) {
+        if (line.startsWith('v ')) {
+            vertexCount++;
+            const z = parseFloat(line.split(/\s+/)[3]);
+            if (z < zMin) zMin = z;
+            if (z > zMax) zMax = z;
+        }
+        if (line.startsWith('f ')) faceCount++;
+    }
+
+    const projectName = job?.name || 'Unknown';
+    const sliceCount = job?.sliceCount || 'unknown';
+
+    const prompt = `You are a histopathology and 3D reconstruction expert. Analyze this 3D mesh reconstruction result and provide a scientific explanation in Turkish.
+
+Project: "${projectName}"
+Input: ${sliceCount} histology slices
+Output mesh statistics:
+- Vertices: ${vertexCount}
+- Faces: ${faceCount}
+- Z-range (depth): ${zMin.toFixed(2)} to ${zMax.toFixed(2)}
+- Total depth span: ${(zMax - zMin).toFixed(2)} units
+
+Please provide:
+1. Brief description of what this 3D reconstruction represents
+2. Quality assessment of the mesh (based on vertex/face count)
+3. Structural analysis (depth, surface complexity)
+4. Potential tissue type and observations
+5. Suggestions for improvement
+
+Keep it concise (max 200 words). Use scientific terminology but make it understandable.`;
+
+    try {
+        // Using Pollinations AI - completely free, no API key required
+        const pollinationsRes = await fetch('https://text.pollinations.ai/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                messages: [
+                    { role: 'system', content: 'You are a histopathology and 3D reconstruction AI assistant.' },
+                    { role: 'user', content: prompt }
+                ],
+                model: 'openai', // Route to OpenAI via pollination's free tier
+                jsonMode: false
+            })
+        });
+
+        if (!pollinationsRes.ok) {
+            const errText = await pollinationsRes.text();
+            console.error('Pollinations API error:', errText);
+            return res.status(500).json({ error: 'Free AI API error' });
+        }
+
+        const text = await pollinationsRes.text();
+
+        res.json({
+            explanation: text || 'No response from AI',
+            stats: { vertexCount, faceCount, zMin, zMax, depth: zMax - zMin },
+        });
+    } catch (err: any) {
+        console.error('AI explain error:', err);
+        res.status(500).json({ error: err.message || 'Failed to get AI explanation' });
+    }
+});
 
 // In production, serve the built frontend
 const distDir = path.join(__dirname, 'dist');
