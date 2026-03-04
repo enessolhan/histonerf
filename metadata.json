@@ -1,0 +1,5 @@
+{
+  "name": "HistoNeRF",
+  "description": "2D to 3D histology reconstruction dashboard",
+  "requestFramePermissions": []
+}
